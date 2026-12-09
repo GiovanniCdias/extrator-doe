@@ -6,8 +6,9 @@ Responsabilidades:
     - Abrir o PDF.
     - Localizar tabelas.
     - Corrigir caracteres PUA conhecidos.
-    - Corrigir tambem os PUA identificados automaticamente por desenho
-      identico de glifo (identificar.py), sem nunca aplicar sugestoes.
+    - Corrigir tambem os PUA e os "(cid:N)" identificados automaticamente
+      por desenho identico de glifo (identificar.py), sem nunca aplicar
+      sugestoes.
     - Reconstruir os espacos entre caracteres.
     - Preservar as linhas e celulas das tabelas.
     - Registrar, para cada tabela, os dados que permitem ligar pedacos de
@@ -205,7 +206,7 @@ def corrigir_celula(pagina, bbox, mapas_extra=None):
 
 
 def _fracao_corrompida(pagina, bbox, mapas_extra=None):
-    """Calcula a proporcao de caracteres PUA sem mapeamento."""
+    """Calcula a proporcao de caracteres PUA/CID sem mapeamento."""
 
     caracteres = pagina.crop(bbox).chars
 
@@ -234,16 +235,15 @@ def _fracao_corrompida(pagina, bbox, mapas_extra=None):
             for letra in texto
         )
 
-        if eh_pua:
+        # Codigos PUA e "(cid:N)" so sao legiveis se houver mapeamento
+        # (fixo ou identificado por desenho identico).
+        if eh_pua or "(cid:" in texto:
             fonte = caractere["fontname"]
             mapa = MAPAS_POR_FONTE.get(fonte, {})
             mapa_extra = (mapas_extra or {}).get(fonte, {})
 
             if texto not in mapa and texto not in mapa_extra:
                 desconhecidos += 1
-
-        elif "(cid:" in texto:
-            desconhecidos += 1
 
     return desconhecidos / len(caracteres)
 
@@ -356,16 +356,20 @@ def extrair_tabelas_brutas(caminho_pdf, analise=None):
                 avisos = []
 
                 if not confiavel:
+                    percentual = f"{fracao:.1%}"
+                    if percentual == "0.0%" and fracao > 0:
+                        percentual = "menos de 0,1%"
+
                     avisos.append(
-                        f"{fracao:.0%} dos caracteres possuem "
+                        f"{percentual} dos caracteres possuem "
                         "mapeamento desconhecido. "
                         "O texto precisa de conferencia."
                     )
 
                     if analise.pendentes:
                         avisos.append(
-                            "Ha glifos aguardando conferencia "
-                            "(veja a planilha de revisao de glifos)."
+                            "Ha glifos pendentes de conferencia no "
+                            "documento (veja a planilha de revisao de glifos)."
                         )
 
                     if analise.erro:

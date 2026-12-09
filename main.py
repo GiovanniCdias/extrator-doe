@@ -44,7 +44,7 @@ def main():
         print("Dica: lembre do prefixo da pasta, ex.: entrada/arquivo.pdf")
         sys.exit(1)
 
-    # Identifica glifos PUA desconhecidos ANTES de extrair as tabelas.
+    # Identifica glifos desconhecidos (PUA e CID) ANTES de extrair as tabelas.
     analise = analisar_pdf_seguro(
         caminho_pdf,
         MAPAS_POR_FONTE,
@@ -128,7 +128,7 @@ def imprimir_resumo_tabelas(logicas, total_linhas_extraidas):
 
 
 def imprimir_resumo_glifos(analise, caminho_pdf):
-    """Resume a identificação automática de glifos PUA e grava a revisão."""
+    """Resume a identificação automática de glifos desconhecidos e grava a revisão."""
 
     if analise.erro:
         print(
@@ -140,7 +140,7 @@ def imprimir_resumo_glifos(analise, caminho_pdf):
     if not analise.resultados:
         return
 
-    print(f"\nGlifos PUA sem mapeamento fixo: {len(analise.resultados)}")
+    print(f"\nGlifos desconhecidos sem mapeamento fixo: {len(analise.resultados)}")
     print(
         "   aplicados automaticamente (desenho idêntico): "
         f"{len(analise.confiaveis)}"

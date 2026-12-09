@@ -26,7 +26,7 @@ O processamento começa pelo arquivo `main.py`, responsável por receber o camin
 
 ### 2. Identificação de caracteres especiais
 
-O módulo `identificar.py` analisa os caracteres especiais presentes no documento, principalmente aqueles pertencentes à Área de Uso Privado do Unicode (PUA). Como alguns PDFs utilizam fontes incorporadas que representam letras por códigos especiais, o texto extraído pode apresentar caracteres diferentes dos esperados.
+O módulo `identificar.py` analisa os caracteres especiais presentes no documento: os da Área de Uso Privado do Unicode (PUA) e os códigos `(cid:N)`, que aparecem quando a fonte não informa o texto de cada letra. Funciona com fontes embutidas TrueType, OpenType e CFF. Como alguns PDFs utilizam fontes incorporadas que representam letras por códigos especiais, o texto extraído pode apresentar caracteres diferentes dos esperados.
 
 Para resolver esse problema, o sistema utiliza os módulos `glifos.py` e `biblioteca.py`, que permitem analisar os desenhos dos caracteres e compará-los com referências já confirmadas. As correspondências são classificadas em três situações:
 
@@ -145,7 +145,7 @@ Após o processamento, o programa apresentará um resumo das tabelas encontradas
 
 ### 🧪 Executando os testes
 
-O projeto possui testes automatizados para verificar funcionalidades de identificação de caracteres e agrupamento de tabelas. Para executá-los, utilize:
+O projeto possui testes automatizados para verificar funcionalidades de identificação de caracteres (inclusive fontes CFF e códigos `(cid:N)`, com PDFs sintéticos gerados pelos próprios testes) e agrupamento de tabelas. Para executá-los, utilize:
 
 ```bash
 python -m unittest discover -s testes -v

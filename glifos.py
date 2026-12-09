@@ -2,8 +2,10 @@
 glifos.py - fontes embutidas no PDF e desenhos de glifos.
 
 Responsabilidades:
-    - Ler as fontes TrueType embutidas no PDF (sem depender de PyMuPDF).
-    - Descobrir qual glifo da fonte corresponde a um codigo PUA do texto.
+    - Ler as fontes embutidas no PDF (sem depender de PyMuPDF): TrueType
+      (FontFile2) e CFF/OpenType-CFF (FontFile3), sempre como fontes Type0.
+    - Descobrir qual glifo da fonte corresponde a um codigo PUA do texto
+      ou a um codigo "(cid:N)" (fonte sem ToUnicode).
     - Gerar a ASSINATURA do desenho do glifo (hash dos contornos).
     - Gerar um BITMAP do glifo, para comparacao visual aproximada.
 
@@ -20,7 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from fontTools.pens.basePen import BasePen
 from fontTools.pens.recordingPen import DecomposingRecordingPen
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, newTable
 from PIL import Image, ImageDraw
 from pdfminer.cmapdb import CMapParser, FileUnicodeMap
 from pdfminer.pdftypes import resolve1
@@ -41,16 +43,22 @@ PASSOS_CURVA = 8
 
 @dataclass
 class FonteEmbutida:
-    """Fonte TrueType embutida (CIDFontType2) lida do PDF."""
+    """Fonte embutida (CIDFontType2 ou CIDFontType0) lida do PDF."""
 
     nome: str
     ttf: TTFont
     sha1: str
     cid_para_texto: dict = field(default_factory=dict)
     cid_para_gid: object = None  # None = Identity; ou bytes do CIDToGIDMap
+    # Fontes CFF com charset CID (CIDFontType0): dict cid -> glifo.
+    # None = CID e o proprio indice do glifo.
+    cid_para_gid_cff: object = None
+    formato: str = "truetype"    # "truetype", "opentype" ou "cff"
 
     def gid_do_cid(self, cid):
-        """Converte CID em indice de glifo (CIDToGIDMap)."""
+        """Converte CID em indice de glifo (CIDToGIDMap ou charset CFF)."""
+        if self.cid_para_gid_cff is not None:
+            return self.cid_para_gid_cff.get(cid)
         if self.cid_para_gid is None:
             return cid
         inicio = cid * 2
@@ -92,6 +100,114 @@ def _nome_base_da_fonte(fonte_pdf):
     return str(nome).lstrip("/").strip("'")
 
 
+_PADRAO_CID = re.compile(r"^\(cid:(\d+)\)$")
+
+
+def cid_do_codigo(codigo):
+    """CID de um codigo no formato '(cid:N)', ou None se nao for esse formato."""
+
+    achado = _PADRAO_CID.match(codigo or "")
+    return int(achado.group(1)) if achado else None
+
+
+def eh_codigo_cid(codigo):
+    return cid_do_codigo(codigo) is not None
+
+
+def cmap_da_fonte(ttf):
+    """cmap da fonte, ou {} quando ela nao tem tabela cmap (CFF cru)."""
+
+    if "cmap" not in ttf:
+        return {}
+    return ttf.getBestCmap() or {}
+
+
+def _ttfont_de_cff_cru(dados):
+    """
+    Monta um TTFont a partir de um CFF cru (FontFile3 / CIDFontType0C).
+
+    O CFF cru nao tem head, hmtx nem cmap. Cria so o minimo necessario
+    para desenhar os glifos: unidades por em (do FontMatrix) e metricas
+    vazias (a largura nao importa para o contorno).
+    """
+
+    ttf = TTFont()
+    ttf["CFF "] = newTable("CFF ")
+    ttf["CFF "].decompile(dados, ttf)
+
+    topo = ttf["CFF "].cff[0]
+    matriz = getattr(topo, "FontMatrix", None) or [0.001]
+    unidades = int(round(1.0 / matriz[0])) if matriz[0] else 1000
+
+    cabecalho = newTable("head")
+    cabecalho.unitsPerEm = unidades
+    ttf["head"] = cabecalho
+
+    metricas = newTable("hmtx")
+    metricas.metrics = {nome: (0, 0) for nome in ttf.getGlyphOrder()}
+    ttf["hmtx"] = metricas
+
+    return ttf
+
+
+def _mapa_cid_gid_cff(topo):
+    """
+    dict cid -> indice do glifo para CFF com charset CID (CID-keyed).
+
+    Devolve None quando o CFF e "name-keyed": nesse caso, pela
+    especificacao do PDF, o CID e o proprio indice do glifo.
+    """
+
+    if not hasattr(topo, "ROS"):
+        return None
+
+    mapa = {}
+    for gid, nome in enumerate(topo.charset):
+        digitos = re.sub(r"\D", "", nome)
+        if nome != ".notdef" and digitos:
+            mapa[int(digitos)] = gid
+    mapa.setdefault(0, 0)
+    return mapa
+
+
+def _nome_do_literal(valor):
+    valor = resolve1(valor)
+    valor = getattr(valor, "name", valor)
+    if isinstance(valor, bytes):
+        valor = valor.decode("latin-1")
+    return str(valor) if valor is not None else None
+
+
+def _abrir_programa_da_fonte(descritor):
+    """
+    Abre o programa de fonte embutido. Retorna (TTFont, dados, formato)
+    ou None se o formato nao for suportado.
+
+    Suportados: TrueType (FontFile2), OpenType com glyf ou CFF e CFF cru
+    (FontFile3). Type1 (FontFile) e CFF2 ficam de fora.
+    """
+
+    if "FontFile2" in descritor:
+        dados = resolve1(descritor["FontFile2"]).get_data()
+        return TTFont(io.BytesIO(dados)), dados, "truetype"
+
+    if "FontFile3" in descritor:
+        fluxo = resolve1(descritor["FontFile3"])
+        subtipo = _nome_do_literal(fluxo.attrs.get("Subtype"))
+        dados = fluxo.get_data()
+
+        if subtipo == "OpenType":
+            ttf = TTFont(io.BytesIO(dados))
+            if "glyf" not in ttf and "CFF " not in ttf:
+                return None
+            return ttf, dados, "opentype"
+
+        if subtipo == "CIDFontType0C":
+            return _ttfont_de_cff_cru(dados), dados, "cff"
+
+    return None
+
+
 def _ler_fonte_type0(fonte_pdf):
     """Retorna FonteEmbutida ou None se o tipo de fonte nao e suportado."""
 
@@ -102,12 +218,14 @@ def _ler_fonte_type0(fonte_pdf):
     cid_font = resolve1(descendentes[0])
     descritor = resolve1(cid_font.get("FontDescriptor"))
 
-    # Suportado: TrueType embutido (FontFile2). CFF/Type1 ficam de fora.
-    if not descritor or "FontFile2" not in descritor:
+    if not descritor:
         return None
 
-    dados = resolve1(descritor["FontFile2"]).get_data()
-    ttf = TTFont(io.BytesIO(dados))
+    aberta = _abrir_programa_da_fonte(descritor)
+    if aberta is None:
+        return None
+
+    ttf, dados, formato = aberta
 
     cid_para_texto = {}
     if "ToUnicode" in fonte_pdf:
@@ -117,9 +235,15 @@ def _ler_fonte_type0(fonte_pdf):
         cid_para_texto = dict(mapa.cid2unichr)
 
     cid_para_gid = None
-    c2g = resolve1(cid_font.get("CIDToGIDMap"))
-    if hasattr(c2g, "get_data"):
-        cid_para_gid = c2g.get_data()
+    cid_para_gid_cff = None
+
+    if "CFF " in ttf:
+        # CFF: o CID vem do charset (ou e o proprio indice do glifo).
+        cid_para_gid_cff = _mapa_cid_gid_cff(ttf["CFF "].cff[0])
+    else:
+        c2g = resolve1(cid_font.get("CIDToGIDMap"))
+        if hasattr(c2g, "get_data"):
+            cid_para_gid = c2g.get_data()
 
     return FonteEmbutida(
         nome=_nome_base_da_fonte(fonte_pdf),
@@ -127,6 +251,8 @@ def _ler_fonte_type0(fonte_pdf):
         sha1=hashlib.sha1(dados).hexdigest(),
         cid_para_texto=cid_para_texto,
         cid_para_gid=cid_para_gid,
+        cid_para_gid_cff=cid_para_gid_cff,
+        formato=formato,
     )
 
 
@@ -195,11 +321,16 @@ def carregar_fontes_embutidas(pdf):
 
 def localizar_glifo(fonte, codigo, aceitar_somente_cmap=False):
     """
-    Descobre o glifo usado por um codigo do texto (ex.: '\\ue01b').
+    Descobre o glifo usado por um codigo do texto (ex.: '\\ue01b' ou
+    '(cid:57)').
 
-    O caminho principal e o do proprio PDF: ToUnicode (codigo -> CID) e
-    CIDToGIDMap (CID -> glifo). Se a fonte tambem tem tabela cmap propria,
-    ela precisa concordar; se discordar, o glifo nao e confiavel.
+    Para codigos PUA, o caminho principal e o do proprio PDF: ToUnicode
+    (codigo -> CID) e CIDToGIDMap/charset (CID -> glifo). Se a fonte
+    tambem tem tabela cmap propria, ela precisa concordar; se discordar,
+    o glifo nao e confiavel.
+
+    Para codigos '(cid:N)' (fonte sem ToUnicode), N ja e o CID: vai-se
+    direto de CID para glifo. Nao ha texto Unicode para conferir.
 
     aceitar_somente_cmap so deve ser usado ao semear a biblioteca a partir
     de mapas confirmados visualmente sobre a tabela cmap da fonte: nesse
@@ -209,13 +340,26 @@ def localizar_glifo(fonte, codigo, aceitar_somente_cmap=False):
     Retorna (nome_do_glifo, motivo_de_falha). Um dos dois e None.
     """
 
+    cid_direto = cid_do_codigo(codigo)
+
+    if cid_direto is not None:
+        gid = fonte.gid_do_cid(cid_direto)
+        nome = fonte.nome_do_glifo(gid)
+
+        if nome is None:
+            return None, "glifo fora do intervalo da fonte"
+
+        return nome, None
+
     cids = [
         cid for cid, texto in fonte.cid_para_texto.items()
         if texto == codigo
     ]
 
+    cmap = cmap_da_fonte(fonte.ttf)
+
     if not cids and aceitar_somente_cmap:
-        nome_no_cmap = (fonte.ttf.getBestCmap() or {}).get(ord(codigo))
+        nome_no_cmap = cmap.get(ord(codigo))
         if nome_no_cmap is not None:
             return nome_no_cmap, None
 
@@ -231,7 +375,6 @@ def localizar_glifo(fonte, codigo, aceitar_somente_cmap=False):
     if nome is None:
         return None, "glifo fora do intervalo da fonte"
 
-    cmap = fonte.ttf.getBestCmap() or {}
     nome_no_cmap = cmap.get(ord(codigo))
 
     if nome_no_cmap is not None and nome_no_cmap != nome:

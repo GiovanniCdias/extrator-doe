@@ -52,7 +52,7 @@ como `..._preenchida_AAAAMMDD-HHMMSS.xlsx` (nada se perde).
 
 | Arquivo | Função |
 |---|---|
-| `glifos.py` | lê fontes embutidas; localiza o glifo de cada código; assinatura e bitmap |
+| `glifos.py` | lê fontes embutidas (TrueType, OpenType, CFF); localiza o glifo de cada código PUA ou `(cid:N)`; assinatura e bitmap |
 | `biblioteca.py` | biblioteca persistente de glifos confirmados |
 | `identificar.py` | detecção, comparação e classificação |
 | `revisao.py` | planilha de conferência e leitura das decisões |
@@ -69,10 +69,28 @@ continuam com prioridade.
 python -m unittest discover -s testes -v
 ```
 
+## Fontes e códigos suportados
+
+- Fontes compostas (Type0/CID) com programa embutido em **TrueType**
+  (`FontFile2`), **OpenType** (com contornos CFF ou TrueType) ou **CFF cru**
+  (`FontFile3`).
+- Códigos PUA (`\ue01b`...) **e** códigos `(cid:N)`. Estes últimos aparecem
+  quando a fonte não tem ToUnicode. Na planilha de revisão o código aparece
+  como `CID:N` e o contexto mostra `[?]` como nos demais. O tratamento é o
+  mesmo: só desenho idêntico a um glifo confirmado é aplicado sozinho.
+
 ## Limites conhecidos
 
-- Só fontes TrueType embutidas (`CIDFontType2`), que é o caso do DOE. Outras
-  fontes aparecem como "não identificado" e o texto original é preservado.
-- Códigos `(cid:N)` (sem Unicode) continuam sendo apenas sinalizados.
+- Fontes Type1 (`FontFile`), Type3, CFF2 e fontes simples (não Type0)
+  continuam como "não identificado", e o texto original é preservado.
+- O desenho de uma mesma letra costuma ser diferente em TrueType e em CFF
+  (curvas quadráticas x cúbicas). Por isso, uma fonte CFF nova normalmente
+  vai para conferência até ser confirmada **uma vez**; depois disso é
+  reconhecida automaticamente.
+- `(cid:N)` é lido como CID da fonte composta. Em fonte simples, `N` seria
+  código de caractere, não CID, e por isso esses casos não são tentados.
+- O caminho de CFF com charset CID (CID-keyed) é coberto por teste com
+  objeto simulado, não por um PDF real. Se aparecer um PDF assim,
+  confira os resultados na planilha.
 - Se uma fonte nova tiver estilo diferente de regular/negrito, o glifo vai
   para conferência até ser confirmado uma vez nesse estilo.

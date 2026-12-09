@@ -1,8 +1,11 @@
 """
-identificar.py - identificacao automatica de caracteres PUA desconhecidos.
+identificar.py - identificacao automatica de caracteres desconhecidos.
+
+Sao "desconhecidos" os codigos PUA (ex.: \\ue01b) e os codigos "(cid:N)"
+(fontes sem ToUnicode) que ainda nao tem mapeamento.
 
 Fluxo:
-    1. Detecta (fonte, codigo PUA) que ainda nao tem mapeamento.
+    1. Detecta (fonte, codigo) que ainda nao tem mapeamento.
     2. Extrai o desenho de cada glifo na fonte embutida do PDF.
     3. Compara com os glifos ja confirmados (biblioteca.py).
     4. Classifica cada glifo em:
@@ -31,7 +34,9 @@ from fontTools.agl import toUnicode as texto_do_nome_agl
 from biblioteca import Biblioteca
 from glifos import (
     carregar_fontes_embutidas,
+    cid_do_codigo,
     desenhar_glifo,
+    eh_codigo_cid,
     estilo_da_fonte,
     localizar_glifo,
     similaridade,
@@ -94,10 +99,14 @@ class ResultadoGlifo:
 
     @property
     def id(self):
-        return f"{self.fonte}|U+{ord(self.codigo):04X}"
+        return f"{self.fonte}|{self.codigo_unicode}"
 
     @property
     def codigo_unicode(self):
+        """U+XXXX para codigos PUA, ou CID:N para codigos (cid:N)."""
+        cid = cid_do_codigo(self.codigo)
+        if cid is not None:
+            return f"CID:{cid}"
         return f"U+{ord(self.codigo):04X}"
 
 
@@ -136,6 +145,11 @@ def _eh_pua(texto):
     return len(texto) == 1 and PUA_INICIO <= texto <= PUA_FIM
 
 
+def _eh_desconhecivel(texto):
+    """Codigo que so pode ser lido pelo desenho: PUA ou (cid:N)."""
+    return _eh_pua(texto) or eh_codigo_cid(texto)
+
+
 def _detectar_desconhecidos(pdf, mapas_conhecidos, fontes_ignoradas):
     """
     Varre todas as paginas e retorna dict
@@ -151,7 +165,7 @@ def _detectar_desconhecidos(pdf, mapas_conhecidos, fontes_ignoradas):
             texto = caractere["text"]
             fonte = caractere["fontname"]
 
-            if not _eh_pua(texto):
+            if not _eh_desconhecivel(texto):
                 continue
 
             if any(s in fonte.lower() for s in fontes_ignoradas):
@@ -330,7 +344,7 @@ def _texto_do_caractere(caractere, mapas_conhecidos, mapas_automaticos):
     for mapa in (mapas_conhecidos, mapas_automaticos):
         if texto in mapa.get(fonte, {}):
             return mapa[fonte][texto]
-    return "?" if _eh_pua(texto) else texto
+    return "?" if _eh_desconhecivel(texto) else texto
 
 
 def _montar_contexto(pagina, alvo, mapas_conhecidos, mapas_automaticos):
@@ -379,7 +393,7 @@ def analisar_pdf(
     fontes_ignoradas=FONTES_DE_SIMBOLOS_PADRAO,
 ):
     """
-    Analisa os caracteres PUA sem mapeamento de um PDF.
+    Analisa os caracteres PUA e (cid:N) sem mapeamento de um PDF.
 
     mapas_conhecidos: dict fonte -> {codigo: texto} ja em uso (extrair.py).
     biblioteca: glifos confirmados; se omitida, carrega a biblioteca padrao.
@@ -425,7 +439,8 @@ def analisar_pdf(
 
             if fonte is None:
                 resultado.motivo = (
-                    "fonte nao embutida como TrueType (CID); "
+                    "fonte sem programa TrueType/CFF embutido que o "
+                    "programa saiba ler (ex.: Type1 ou Type3); "
                     "nao ha desenho para comparar"
                 )
                 continue
